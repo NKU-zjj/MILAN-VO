@@ -1,0 +1,7 @@
+abandonedfactory/abandonedfactory/P001
+abandonedfactory_night/abandonedfactory_night/P002
+amusement/amusement/P008
+carwelding/carwelding/P007
+office2/office2/P003
+soulcity/soulcity/P003
+
