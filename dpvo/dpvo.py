@@ -308,7 +308,7 @@ class DPVO:
             self.start_viewer()
 
     def load_score_network(self, path):
-        from .score_network_v2 import LightweightScoreNetwork
+        from .anchornet import LightweightScoreNetwork
         
         self.score_net = LightweightScoreNetwork(
             img_feat_dim=384,
@@ -923,42 +923,6 @@ class DPVO:
 
     def __call__(self, tstamp, image, intrinsics):
         """ track new frame """
-        PROFILE = getattr(self.cfg, 'PROFILE', False)
-
-        if not hasattr(self, '_timer'):
-            self._timer = GPUTimer()
-        T = self._timer
-
-        if PROFILE:
-            if not hasattr(self, 'time_stats'):
-                self.time_stats = {k: 0.0 for k in ['1_Network_Patchify', '2_Edge_Update', '3_ScoreNet', '4_ZBuffer_Lifespan', '5_Suppression_Map', '6_Sampling', '7_Network_Extract', '8_Backend_Update']}
-                self.time_frames = 0
-
-            start_edge      = torch.cuda.Event(enable_timing=True)
-            end_edge        = torch.cuda.Event(enable_timing=True)
-            start_edge_conf = torch.cuda.Event(enable_timing=True)
-            end_edge_conf   = torch.cuda.Event(enable_timing=True)
-            start_score     = torch.cuda.Event(enable_timing=True)
-            end_score       = torch.cuda.Event(enable_timing=True)
-            start_lifespan  = torch.cuda.Event(enable_timing=True)
-            end_lifespan    = torch.cuda.Event(enable_timing=True)
-            start_sample    = torch.cuda.Event(enable_timing=True)
-            end_sample      = torch.cuda.Event(enable_timing=True)
-            start_suppress  = torch.cuda.Event(enable_timing=True)
-            end_suppress    = torch.cuda.Event(enable_timing=True)
-            start_viz       = torch.cuda.Event(enable_timing=True)
-            end_viz         = torch.cuda.Event(enable_timing=True)
-            start_pending   = torch.cuda.Event(enable_timing=True)
-            end_pending     = torch.cuda.Event(enable_timing=True)
-
-        ran_edge_conf = False
-        ran_score_net = False
-        ran_lifespan = False
-        ran_sample = False
-        ran_suppress = False
-        ran_viz = False
-        ran_pending = False
-
         if self.cfg.CLASSIC_LOOP_CLOSURE:
             self.long_term_lc(image, self.n)
 
@@ -971,12 +935,8 @@ class DPVO:
         image_vis = image
         image = 2 * (image[None,None] / 255.0) - 0.5
         
-        if PROFILE: start_edge.record()
-        e1 = T.start('1_edge_extract')
         with autocast(enabled=self.cfg.MIXED_PRECISION):
             edge_pred, hidden_features_seq = self.network.patchify(image, centroid_sel_strat=self.cfg.CENTROID_PRED_EDGE)
-        T.stop(e1)
-        if PROFILE: end_edge.record()
 
         edge_prob = torch.sigmoid(edge_pred[:, -1, 0])  # [B, H_edge, W_edge]
 
@@ -989,10 +949,6 @@ class DPVO:
             current_intrinsics = intrinsics 
             self.current_intrinsics = current_intrinsics
 
-
-            if PROFILE: start_edge_conf.record()
-            ran_edge_conf = True
-            e2 = T.start('2_edge_confidence')
             _, projected_coords, valid_points, _ = self.update_edge_confidence(
                 current_pose,
                 current_intrinsics,
@@ -1002,15 +958,11 @@ class DPVO:
                 update_mode='compute_only',
                 start_idx=start_idx
             )
-            T.stop(e2)
-            if PROFILE: end_edge_conf.record()
 
             self._pending_edge_update = {
                 'edge_prob': edge_prob.detach(),
                 'intrinsics': current_intrinsics,
             }
-
-            time_end_map_update = time.time()
 
             current_conf = self.pg.edge_confidence_[start_idx:self.pg.m].unsqueeze(1)    # [M, 1]
             current_regional = self.pg.regional_factor_[start_idx:self.pg.m].unsqueeze(1) # [M, 1]
@@ -1044,10 +996,8 @@ class DPVO:
             all_point_coords[:, 1] /= scale_y
             all_point_coords[:, 0].clamp_(0, W_feat_hidden - 1)
             all_point_coords[:, 1].clamp_(0, H_feat_hidden - 1)
-            all_coords_feat = all_point_coords 
-            
-            if PROFILE: start_score.record()
-            ran_score_net = True    
+            all_coords_feat = all_point_coords
+
             with torch.no_grad():
                 with autocast(enabled=self.cfg.MIXED_PRECISION):
                     e3 = T.start('3_score_net')
@@ -1058,15 +1008,9 @@ class DPVO:
                         visible_mask,
                         current_points.half()
                     )
-                    T.stop(e3)
-            if PROFILE: end_score.record()
-
 
             self.current_valid_points = valid_points
             camera_pos = current_pose[:3, 3].detach().to(device="cuda", dtype=torch.float32)
-
-            if PROFILE: start_lifespan.record()
-            ran_lifespan = True 
 
             filtered_valid_local = self.filter_occluded_points_zbuffer(
                 valid_points, 
@@ -1077,35 +1021,14 @@ class DPVO:
                 depth_ratio_threshold=1.15
             )
             
-            e4 = T.start('4_lifespan')
             self.lifespan.update(camera_pos, filtered_valid_local, start_idx)
 
             self.lifespan.prune_old_points(start_idx)
             if hasattr(self.lifespan, "newly_assigned_global"):
                 self.lifespan.newly_assigned_global = torch.empty(0, dtype=torch.long, device="cuda")
             self.update_co_visibility(filtered_valid_local, start_idx)
-            T.stop(e4)
 
-            if PROFILE: end_lifespan.record()
-
-            if self.pg.m > 0 and filtered_valid_local.sum() > 0:
-
-                if PROFILE: start_suppress.record() # <--- 新增起点
-                ran_suppress = True     # <--- 新增标志
-
-                e5 = T.start('5_suppression')
-
-                T.stop(e5)
-                
-                if PROFILE: end_suppress.record()
-
-            heatmap_lowres = candidate_heatmap          
-            
-            if PROFILE: start_sample.record()
-            ran_sample = True 
-
-            e6 = T.start('6_sampling')
-
+            heatmap_lowres = candidate_heatmap      
             candidate_points = unified_sampling_infer_fast(
                 heatmap=heatmap_lowres, 
                 K=self.cfg.PATCHES_PER_FRAME,
@@ -1115,11 +1038,7 @@ class DPVO:
                 border_margin=1,
                 fallback_mode='topk_relaxed'
             )
-            T.stop(e6)
 
-            if PROFILE: end_sample.record()
-
-        e7 = T.start('7_patchify_extract')
         with autocast(enabled=self.cfg.MIXED_PRECISION):
             fmap, gmap, imap, patches, index, clr, keypoint_types, all_coords = \
                 self.network.patchify(image,
@@ -1128,12 +1047,6 @@ class DPVO:
                     return_color=True,
                     candidate_points=candidate_points
                 )
-        T.stop(e7)
-
-        if PROFILE: start_viz.record()
-        ran_viz = True 
-
-        if PROFILE: end_viz.record()
 
         ### update state attributes ###
         self.tlist.append(tstamp)
@@ -1204,17 +1117,13 @@ class DPVO:
             self.is_initialized = True
 
             for itr in range(12):
-                e8a = self._timer.start('8a_init_update')
                 self.update()
-                self._timer.stop(e8a)
-
                 if hasattr(self, '_pending_edge_update') and self._pending_edge_update is not None:
                     p = self._pending_edge_update
                     local_start_idx = max(0, self.pg.m - LOCAL_MAP_WINDOW * self.M)
                     points_slice = self.pg.points_[local_start_idx:self.pg.m]
                     conf_slice = self.pg.edge_confidence_[local_start_idx:self.pg.m]
 
-                    e8p = self._timer.start('8p_pending_init')
                     new_conf, _, _, _ = self.update_edge_confidence(
                         self.get_current_pose(),
                         p['intrinsics'],
@@ -1224,15 +1133,12 @@ class DPVO:
                         update_mode='full_update',
                         start_idx=local_start_idx
                     )
-                    self._timer.stop(e8p)
 
                     self.pg.edge_confidence_[local_start_idx:self.pg.m] = new_conf
                     self._pending_edge_update = None
 
         elif self.is_initialized:
-            e8b = self._timer.start('8b_update_BA')
             self.update()
-            self._timer.stop(e8b)
 
             if hasattr(self, '_pending_edge_update') and self._pending_edge_update is not None:
                 p = self._pending_edge_update
@@ -1240,7 +1146,6 @@ class DPVO:
                 points_slice = self.pg.points_[local_start_idx:self.pg.m]
                 conf_slice = self.pg.edge_confidence_[local_start_idx:self.pg.m]
 
-                e8p = self._timer.start('8p_pending')
                 new_conf, _, _, _ = self.update_edge_confidence(
                     self.get_current_pose(),
                     p['intrinsics'],
@@ -1250,35 +1155,12 @@ class DPVO:
                     update_mode='full_update',
                     start_idx=local_start_idx
                 )
-                self._timer.stop(e8p)
 
                 self.pg.edge_confidence_[local_start_idx:self.pg.m] = new_conf
                 self._pending_edge_update = None
 
-            e8c = self._timer.start('8c_keyframe')
             self.keyframe()
-            self._timer.stop(e8c)
 
         if self.cfg.CLASSIC_LOOP_CLOSURE:
-            e8d = self._timer.start('8d_classic_lc')
             self.long_term_lc.attempt_loop_closure(self.n)
             self.long_term_lc.lc_callback()
-            self._timer.stop(e8d)
-
-        if PROFILE:
-            torch.cuda.synchronize()
-            self.profiling_data['edge_extraction'].append(start_edge.elapsed_time(end_edge))
-            self.profiling_data['edge_confidence'].append(
-                start_edge_conf.elapsed_time(end_edge_conf) if ran_edge_conf else 0.0)
-            self.profiling_data['score_net'].append(
-                start_score.elapsed_time(end_score) if ran_score_net else 0.0)
-            self.profiling_data['lifespan_update'].append(
-                start_lifespan.elapsed_time(end_lifespan) if ran_lifespan else 0.0)
-            self.profiling_data['sampling'].append(
-                start_sample.elapsed_time(end_sample) if ran_sample else 0.0)
-            self.profiling_data['suppression_map'].append(
-                start_suppress.elapsed_time(end_suppress) if ran_suppress else 0.0)
-            self.profiling_data['visualization'].append(
-                start_viz.elapsed_time(end_viz) if ran_viz else 0.0)
-            self.profiling_data['pending_update'].append(
-                start_pending.elapsed_time(end_pending) if ran_pending else 0.0)

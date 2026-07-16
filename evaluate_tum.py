@@ -87,7 +87,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--network', type=str, default='dpvo.pth')
     parser.add_argument('--edge_weights', type=str, default='edge.pth', help="Edge network weights")
-    parser.add_argument('--score_weights', type=str, default='score_net_final.pth', help="Score network weights (optional)")
+    parser.add_argument('--score_weights', type=str, default='anchor_net.pth', help="Score network weights (optional)")
     parser.add_argument('--config', default="config/default.yaml")
     parser.add_argument('--stride', type=int, default=1)
     parser.add_argument('--viz', action="store_true")

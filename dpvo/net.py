@@ -28,7 +28,7 @@ from torch_geometric.nn import GATConv
 import torch.nn as nn
 import torch.nn.functional as F
 from torch_scatter import scatter_mean
-from .score_network_v2 import LightweightScoreNetwork
+from .anchornet import LightweightScoreNetwork
 
 DIM = 384
 

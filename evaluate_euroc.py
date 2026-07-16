@@ -1,6 +1,5 @@
 import glob
 import os
-import time
 from multiprocessing import Process, Queue
 from pathlib import Path
 
@@ -55,7 +54,6 @@ def run(cfg, network, edge_network, imagedir, calib, score_network=None,
         if slam is None:
             slam = DPVO(cfg, network, edge_network, score_network_path=score_network,
                         ht=image.shape[1], wd=image.shape[2], viz=viz)
-            torch.cuda.synchronize()
 
         with Timer("SLAM", enabled=False):
             slam(t, image, intrinsics)
@@ -63,8 +61,6 @@ def run(cfg, network, edge_network, imagedir, calib, score_network=None,
         num_frames += 1
 
     reader.join()
-
-    torch.cuda.synchronize()
     return slam.terminate()
 
 
@@ -73,7 +69,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--network', type=str, default='dpvo.pth')
     parser.add_argument('--edge_weights', type=str, default='edge.pth')
-    parser.add_argument('--score_weights', type=str, default='score_net_final.pth',
+    parser.add_argument('--score_weights', type=str, default='anchor_net.pth',
                         help="Score network weights (optional)")
     parser.add_argument('--config', default="config/default.yaml")
     parser.add_argument('--stride', type=int, default=2)

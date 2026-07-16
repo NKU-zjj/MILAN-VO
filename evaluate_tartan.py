@@ -18,8 +18,6 @@ from dpvo.dpvo import DPVO
 from dpvo.plot_utils import plot_trajectory
 from dpvo.utils import Timer
 
-import time
-
 test_split = \
     ["MH%03d"%i for i in range(8)] + \
     ["ME%03d"%i for i in range(8)]
@@ -47,9 +45,6 @@ def run(imagedir, cfg, network, edge_network, score_network=None, viz=False, sho
 
     num_frames = 0
 
-    torch.cuda.synchronize()
-    t_start = time.time()
-
     for t, (image, intrinsics) in enumerate(video_iterator(imagedir)):
         if show_img:
             show_image(image, 1)
@@ -58,8 +53,6 @@ def run(imagedir, cfg, network, edge_network, score_network=None, viz=False, sho
             slam(t, image, intrinsics)
 
         num_frames += 1
-
-    torch.cuda.synchronize()
 
     return slam.terminate()
 
@@ -160,7 +153,7 @@ if __name__ == '__main__':
     parser.add_argument('--id', type=int, default=-1)
     parser.add_argument('--weights', default="dpvo.pth")
     parser.add_argument('--edge_weights', type=str, default='edge.pth')
-    parser.add_argument('--score_weights', type=str, default='score_net_final.pth', help="Score network weights (optional)")
+    parser.add_argument('--score_weights', type=str, default='anchor_net.pth', help="Score network weights (optional)")
     parser.add_argument('--config', default="config/default.yaml")
     parser.add_argument('--split', default="validation")
     parser.add_argument('--trials', type=int, default=1)

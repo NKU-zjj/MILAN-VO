@@ -1,4 +1,4 @@
-name: dpvo
+name: milan-vo
 channels:
   - pyg
   - pytorch

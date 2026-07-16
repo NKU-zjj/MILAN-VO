@@ -101,42 +101,24 @@ class LightweightScoreNetwork(nn.Module):
     
     def forward(self, img_features, all_point_coords, all_point_attrs, visible_mask, all_point_3d_coords):
         with torch.inference_mode():
-            PROFILE = getattr(self, '_profile_enabled', True)
-            if PROFILE:
-                if not hasattr(self, '_sub_events'):
-                    self._sub_events = {}
-                def _ev(name):
-                    s = torch.cuda.Event(enable_timing=True)
-                    e = torch.cuda.Event(enable_timing=True)
-                    s.record()
-                    self._sub_events.setdefault(name, []).append((s, e))
-                    return e
-
             C, H, W = img_features.shape
             M = all_point_coords.shape[0]
             device = img_features.device
             _ABL = os.environ.get('ABL', 'full')
 
-            if PROFILE: e1 = _ev('1_img_backbone')
             img_feat = self.img_backbone(img_features.unsqueeze(0))
-            if PROFILE: e1.record()
 
             if M == 0 or visible_mask.sum() == 0:
                 point_feat_map = torch.zeros(1, self.hidden_dim, H, W, device=device)
                 coverage_mask = torch.zeros(H, W, device=device)
             else:
-                if PROFILE: e2 = _ev('2_point_encoder')
                 all_point_feats = self.point_encoder(all_point_attrs)
-                if PROFILE: e2.record()
 
-                if PROFILE: e3 = _ev('3_local_attn')
                 if _ABL != 'no_attn':
                     all_point_feats = self.local_attn(
                         all_point_feats, all_point_coords, visible_mask, all_point_3d_coords
                     )
-                if PROFILE: e3.record()
 
-                if PROFILE: e4 = _ev('4_gaussian_splat')
                 _old_sigma = self.gaussian_splat.sigma
                 if _ABL == 'no_diffusion':
                     self.gaussian_splat.sigma = 0.2 
@@ -144,24 +126,18 @@ class LightweightScoreNetwork(nn.Module):
                     all_point_feats, all_point_coords, visible_mask, (H, W)
                 )
                 self.gaussian_splat.sigma = _old_sigma
-                if PROFILE: e4.record()
 
                 point_feat_map = point_feat_map * coverage_mask.unsqueeze(0).unsqueeze(0)
 
-                if PROFILE: e5 = _ev('5_point_backbone')
                 point_feat_map = self.point_backbone(point_feat_map)
-                if PROFILE: e5.record()
 
-            if PROFILE: e6 = _ev('6_align_and_fuse')
             img_feat_aligned = self.img_align(img_feat)
             point_feat_map_aligned = self.point_align(point_feat_map)
             if _ABL == 'no_fusion':
                 fused = img_feat_aligned + point_feat_map_aligned
             else:
                 fused = self.gated_fusion(img_feat_aligned, point_feat_map_aligned)
-            if PROFILE: e6.record()
 
-            if PROFILE: e7 = _ev('7_spatial_guide_head')
             if _ABL == 'no_refine':
                 pass
             elif _ABL == 'no_supp':
@@ -170,7 +146,6 @@ class LightweightScoreNetwork(nn.Module):
                 fused = self.spatial_guide(fused)
             heatmap = self.heatmap_head(fused)
             heatmap = torch.sigmoid(heatmap)
-            if PROFILE: e7.record()
 
             return heatmap.squeeze(1)
 
